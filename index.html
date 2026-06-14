@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Realtime Data Table</title>
+<style>
+  :root{
+    --bg:#0f1419; --panel:#1a212b; --border:#2a333f; --text:#e6edf3;
+    --muted:#8b97a5; --accent:#3ea6ff; --danger:#ff5c5c; --ok:#3ddc84;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+    background:var(--bg); color:var(--text); padding:20px;
+  }
+  h1{font-size:1.4rem; margin:0 0 4px;}
+  .sub{color:var(--muted); font-size:.85rem; margin-bottom:18px;}
+  .card{
+    background:var(--panel); border:1px solid var(--border); border-radius:10px;
+    padding:16px; margin-bottom:16px;
+  }
+  .row{display:flex; gap:8px; flex-wrap:wrap; align-items:center;}
+  label{display:block; font-size:.8rem; color:var(--muted); margin-bottom:4px;}
+  .field{flex:1 1 100%; min-width:0;}
+  input, button, select{
+    background:#0f1419; color:var(--text); border:1px solid var(--border);
+    border-radius:6px; padding:10px; font-size:.9rem; width:100%;
+  }
+  button{cursor:pointer; background:var(--accent); color:#04141f; border:none; font-weight:600; width:auto;}
+  button.secondary{background:#2a333f; color:var(--text);}
+  button.danger{background:var(--danger); color:#1a0606;}
+  button:hover{opacity:.85;}
+  table{width:100%; border-collapse:collapse; margin-top:10px;}
+  th, td{padding:8px 10px; border-bottom:1px solid var(--border); text-align:left; font-size:.9rem;}
+  th{color:var(--muted); font-weight:600;}
+  tr:hover{background:#1f2731;}
+  .status{display:inline-flex; align-items:center; gap:6px; font-size:.85rem;}
+  .dot{width:8px; height:8px; border-radius:50%; background:var(--danger); flex-shrink:0;}
+  .dot.connected{background:var(--ok);}
+  .hidden{display:none !important;}
+  .top-actions{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;}
+  .small{font-size:.8rem; color:var(--muted);}
+  #debugBox{
+    font-family:monospace; font-size:.75rem; white-space:pre-wrap;
+    background:#1a0606; color:#ffb3b3; border:1px solid var(--danger);
+    padding:10px; border-radius:6px; margin-bottom:16px;
+  }
+  pre.schema{overflow:auto; background:#0f1419; padding:10px; border-radius:6px;}
+</style>
+</head>
+<body>
+
+<div class="top-actions">
+  <div>
+    <h1>Realtime Data Table</h1>
+    <div class="sub">Synced live via Supabase</div>
+  </div>
+  <div class="row">
+    <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Not connected</span></div>
+    <button class="secondary" id="settingsBtn" type="button">Settings</button>
+  </div>
+</div>
+
+<div id="debugBox" class="hidden"></div>
+
+<!-- Settings Panel -->
+<div class="card hidden" id="settingsPanel">
+  <h3 style="margin-top:0;">Supabase Settings</h3>
+
+  <div class="field" style="margin-bottom:10px;">
+    <label for="supabaseUrl">Supabase Project URL</label>
+    <input type="text" id="supabaseUrl" autocomplete="off" spellcheck="false" placeholder="https://xxxx.supabase.co">
+  </div>
+
+  <div class="field" style="margin-bottom:10px;">
+    <label for="supabaseKey">Supabase Anon Public Key</label>
+    <input type="text" id="supabaseKey" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi...">
+  </div>
+
+  <div class="field" style="margin-bottom:10px;">
+    <label for="tableName">Table name</label>
+    <input type="text" id="tableName" autocomplete="off" spellcheck="false" placeholder="items" value="items">
+  </div>
+
+  <div class="row">
+    <button id="saveSettingsBtn" type="button">Save &amp; Connect</button>
+    <button class="secondary" id="clearSettingsBtn" type="button">Clear Saved Keys</button>
+  </div>
+
+  <p class="small" style="margin-top:14px;">
+    Keys are stored only in your browser (localStorage). Required table schema (run in Supabase SQL editor):
+  </p>
+  <pre class="small schema">create table items (
+  id uuid primary key default gen_random_uuid(),
+  name text,
+  value text,
+  created_at timestamptz default now()
+);
+alter table items enable row level security;
+create policy "allow all" on items for all using (true) with check (true);
+
+-- Enable realtime
+alter publication supabase_realtime add table items;</pre>
+</div>
+
+<!-- Add Row Form -->
+<div class="card">
+  <div class="row">
+    <div class="field" style="min-width:140px;">
+      <input type="text" id="nameInput" autocomplete="off" placeholder="Name">
+    </div>
+    <div class="field" style="min-width:140px;">
+      <input type="text" id="valueInput" autocomplete="off" placeholder="Value">
+    </div>
+    <button id="addBtn" type="button" style="flex-shrink:0;">Add Row</button>
+  </div>
+</div>
+
+<!-- Data Table -->
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Value</th><th>Created</th><th></th></tr>
+    </thead>
+    <tbody id="tableBody">
+      <tr><td colspan="4" class="small">Loading...</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- Load Supabase library (deferred so DOM is ready first) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
+
+<script>
+(function(){
+  'use strict';
+
+  function showDebug(msg){
+    var box = document.getElementById('debugBox');
+    box.classList.remove('hidden');
+    box.textContent += msg + '\n';
+    console.error(msg);
+  }
+
+  window.addEventListener('error', function(e){
+    showDebug('JS Error: ' + e.message);
+  });
+
+  var sb = null;
+  var currentTable = 'items';
+  var channel = null;
+
+  var els = {};
+
+  function setStatus(connected, text){
+    els.statusDot.classList.toggle('connected', connected);
+    els.statusText.textContent = text;
+  }
+
+  function escapeHtml(str){
+    return String(str).replace(/[&<>"']/g, function(m){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
+    });
+  }
+
+  function renderRows(rows){
+    if(!rows || rows.length === 0){
+      els.tableBody.innerHTML = '<tr><td colspan="4" class="small">No rows yet. Add one above.</td></tr>';
+      return;
+    }
+    var html = '';
+    for(var i=0; i<rows.length; i++){
+      var r = rows[i];
+      html += '<tr data-id="' + r.id + '">' +
+        '<td>' + escapeHtml(r.name || '') + '</td>' +
+        '<td>' + escapeHtml(r.value || '') + '</td>' +
+        '<td class="small">' + (r.created_at ? new Date(r.created_at).toLocaleString() : '') + '</td>' +
+        '<td><button class="danger" type="button" data-delete-id="' + r.id + '">Delete</button></td>' +
+        '</tr>';
+    }
+    els.tableBody.innerHTML = html;
+
+    var delBtns = els.tableBody.querySelectorAll('[data-delete-id]');
+    delBtns.forEach(function(btn){
+      btn.addEventListener('click', function(){
+        deleteRow(btn.getAttribute('data-delete-id'));
+      });
+    });
+  }
+
+  function fetchRows(){
+    if(!sb) return;
+    sb.from(currentTable).select('*').order('created_at', { ascending: false })
+      .then(function(res){
+        if(res.error){
+          setStatus(false, 'Error: ' + res.error.message);
+          showDebug('Fetch error: ' + res.error.message);
+          return;
+        }
+        renderRows(res.data);
+      })
+      .catch(function(err){
+        showDebug('Fetch exception: ' + err.message);
+      });
+  }
+
+  function deleteRow(id){
+    if(!sb) return;
+    sb.from(currentTable).delete().eq('id', id)
+      .then(function(res){
+        if(res.error){
+          alert('Delete error: ' + res.error.message);
+          showDebug('Delete error: ' + res.error.message);
+        }
+      })
+      .catch(function(err){
+        showDebug('Delete exception: ' + err.message);
+      });
+  }
+
+  function subscribeRealtime(){
+    if(!sb) return;
+    if(channel){
+      try { sb.removeChannel(channel); } catch(e){}
+      channel = null;
+    }
+    channel = sb.channel('table-changes-' + currentTable)
+      .on('postgres_changes', { event: '*', schema: 'public', table: currentTable }, function(){
+        fetchRows();
+      })
+      .subscribe(function(status){
+        if(status === 'SUBSCRIBED'){
+          setStatus(true, 'Connected (live)');
+        }
+        if(status === 'CHANNEL_ERROR' || status === 'TIMED_OUT'){
+          setStatus(false, 'Realtime error');
+        }
+      });
+  }
+
+  function initSupabase(url, key, table){
+    try {
+      if(!window.supabase || !window.supabase.createClient){
+        showDebug('Supabase library not loaded yet. Check your internet connection or that the CDN script is not blocked.');
+        setStatus(false, 'Library not loaded');
+        return;
+      }
+      sb = window.supabase.createClient(url, key);
+      currentTable = table || 'items';
+      setStatus(true, 'Connected');
+      fetchRows();
+      subscribeRealtime();
+    } catch(e){
+      setStatus(false, 'Connection error');
+      showDebug('Init error: ' + e.message);
+    }
+  }
+
+  function loadSettings(){
+    var url = localStorage.getItem('sb_url');
+    var key = localStorage.getItem('sb_key');
+    var table = localStorage.getItem('sb_table') || 'items';
+    els.supabaseUrl.value = url || '';
+    els.supabaseKey.value = key || '';
+    els.tableName.value = table;
+    currentTable = table;
+    if(url && key){
+      initSupabase(url, key, table);
+    } else {
+      els.settingsPanel.classList.remove('hidden');
+      setStatus(false, 'Not connected');
+      els.tableBody.innerHTML = '<tr><td colspan="4" class="small">No data yet — configure Supabase in Settings.</td></tr>';
+    }
+  }
+
+  function init(){
+    els = {
+      settingsBtn: document.getElementById('settingsBtn'),
+      settingsPanel: document.getElementById('settingsPanel'),
+      supabaseUrl: document.getElementById('supabaseUrl'),
+      supabaseKey: document.getElementById('supabaseKey'),
+      tableName: document.getElementById('tableName'),
+      saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+      clearSettingsBtn: document.getElementById('clearSettingsBtn'),
+      statusDot: document.getElementById('statusDot'),
+      statusText: document.getElementById('statusText'),
+      nameInput: document.getElementById('nameInput'),
+      valueInput: document.getElementById('valueInput'),
+      addBtn: document.getElementById('addBtn'),
+      tableBody: document.getElementById('tableBody'),
+    };
+
+    for(var key in els){
+      if(!els[key]){
+        showDebug('Missing element: ' + key);
+      }
+    }
+
+    els.settingsBtn.addEventListener('click', function(){
+      els.settingsPanel.classList.toggle('hidden');
+    });
+
+    els.saveSettingsBtn.addEventListener('click', function(){
+      var url = els.supabaseUrl.value.trim();
+      var key = els.supabaseKey.value.trim();
+      var table = els.tableName.value.trim() || 'items';
+      if(!url || !key){
+        alert('Please enter both Supabase URL and Key.');
+        return;
+      }
+      localStorage.setItem('sb_url', url);
+      localStorage.setItem('sb_key', key);
+      localStorage.setItem('sb_table', table);
+      initSupabase(url, key, table);
+      els.settingsPanel.classList.add('hidden');
+    });
+
+    els.clearSettingsBtn.addEventListener('click', function(){
+      localStorage.removeItem('sb_url');
+      localStorage.removeItem('sb_key');
+      localStorage.removeItem('sb_table');
+      els.supabaseUrl.value = '';
+      els.supabaseKey.value = '';
+      els.tableName.value = 'items';
+      if(channel){
+        try { sb.removeChannel(channel); } catch(e){}
+        channel = null;
+      }
+      sb = null;
+      setStatus(false, 'Not connected');
+      els.tableBody.innerHTML = '<tr><td colspan="4" class="small">No data yet — configure Supabase in Settings.</td></tr>';
+    });
+
+    els.addBtn.addEventListener('click', function(){
+      if(!sb){ alert('Connect Supabase first in Settings.'); return; }
+      var name = els.nameInput.value.trim();
+      var value = els.valueInput.value.trim();
+      if(!name && !value) return;
+      sb.from(currentTable).insert([{ name: name, value: value }])
+        .then(function(res){
+          if(res.error){
+            alert('Insert error: ' + res.error.message);
+            showDebug('Insert error: ' + res.error.message);
+            return;
+          }
+          els.nameInput.value = '';
+          els.valueInput.value = '';
+        })
+        .catch(function(err){
+          showDebug('Insert exception: ' + err.message);
+        });
+    });
+
+    [els.nameInput, els.valueInput].forEach(function(el){
+      el.addEventListener('keydown', function(e){
+        if(e.key === 'Enter') els.addBtn.click();
+      });
+    });
+
+    // Wait a tick to ensure the Supabase library (deferred) has loaded
+    if(window.supabase && window.supabase.createClient){
+      loadSettings();
+    } else {
+      window.addEventListener('load', loadSettings);
+    }
+  }
+
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>
